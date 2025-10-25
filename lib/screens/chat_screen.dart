@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import '../services/udp_chat_service.dart';
+import '../services/voice_call_service.dart';
+import 'incoming_call_screen.dart'; // import the new incoming call UI
 
 class ChatScreen extends StatefulWidget {
   final String peerName;
@@ -21,6 +23,9 @@ class _ChatScreenState extends State<ChatScreen> {
   final TextEditingController _controller = TextEditingController();
   final List<Map<String, dynamic>> _messages = [];
   late UdpChatService _chatService;
+  late VoiceCallService _voiceService;
+  bool _inCall = false;
+  bool _callInitializing = false;
 
   @override
   void initState() {
@@ -29,6 +34,36 @@ class _ChatScreenState extends State<ChatScreen> {
     _chatService.startListening();
     _chatService.onMessage.listen((data) {
       setState(() => _messages.add(data));
+    });
+
+    _voiceService = VoiceCallService();
+    _voiceService.initialize(widget.myName);
+
+    // Listen for call state changes
+    _voiceService.onCallStateChanged.listen((state) {
+      if (state == CallState.ringing && _voiceService.incomingCaller != null) {
+        // Show incoming call UI
+        showDialog(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => IncomingCallScreen(
+            callerName: _voiceService.incomingCaller!,
+            onAccept: () {
+              Navigator.pop(context);
+              _voiceService.acceptCall();
+              setState(() => _inCall = true);
+            },
+            onReject: () {
+              Navigator.pop(context);
+              _voiceService.rejectCall();
+            },
+          ),
+        );
+      } else if (state == CallState.inCall) {
+        setState(() => _inCall = true);
+      } else if (state == CallState.idle) {
+        setState(() => _inCall = false);
+      }
     });
   }
 
@@ -47,16 +82,64 @@ class _ChatScreenState extends State<ChatScreen> {
     _controller.clear();
   }
 
+  // Modified to use call signaling
+  Future<void> _startCall() async {
+    setState(() {
+      _callInitializing = true;
+    });
+    try {
+      _voiceService.sendCallRequest(widget.peerIp);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Calling... waiting for acceptance')),
+      );
+      setState(() {
+        _callInitializing = false;
+      });
+    } catch (e) {
+      setState(() {
+        _callInitializing = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to initiate call: $e')),
+      );
+    }
+  }
+
+  Future<void> _endCall() async {
+    _voiceService.endCall();
+    setState(() => _inCall = false);
+  }
+
   @override
   void dispose() {
     _chatService.dispose();
+    _voiceService.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text('Chat with ${widget.peerName}')),
+      appBar: AppBar(
+        title: Text('Chat with ${widget.peerName}'),
+        actions: [
+          // Call button
+          _inCall
+              ? IconButton(
+                  icon: const Icon(Icons.call_end),
+                  onPressed: _endCall,
+                )
+              : IconButton(
+                  icon: _callInitializing
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.call),
+                  onPressed: _callInitializing ? null : _startCall,
+                ),
+        ],
+      ),
       body: Column(
         children: [
           Expanded(
@@ -95,6 +178,14 @@ class _ChatScreenState extends State<ChatScreen> {
               },
             ),
           ),
+          if (_inCall)
+            Container(
+              width: double.infinity,
+              color: Colors.green.shade100,
+              padding: const EdgeInsets.all(8),
+              child: const Text('In call — audio streaming active',
+                  textAlign: TextAlign.center),
+            ),
           Padding(
             padding: const EdgeInsets.all(8),
             child: Row(
